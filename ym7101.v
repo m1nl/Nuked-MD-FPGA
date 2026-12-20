@@ -486,7 +486,6 @@ module ym7101
 	wire w187;
 	wire w188;
 	wire w189;
-	wire w190;
 	wire w191;
 	wire w192;
 	wire w193;
@@ -509,11 +508,6 @@ module ym7101
 	wire l32;
 	wire l33;
 	wire l34;
-	wire w205;
-	wire w206;
-	wire w207;
-	wire w208;
-	wire w209;
 	wire w210;
 	wire w211;
 	wire w212;
@@ -2177,12 +2171,19 @@ module ym7101
 	wire [16:0] reg_addr;
 	wire [7:0] reg_inc;
 	wire [16:0] reg_data_l2;
+	wire [16:0] reg_data_stored;
+	wire [13:0] reg_data_master;
 	wire [5:0] reg_sa_high;
 	wire [1:0] reg_dmd;
 	wire [15:0] reg_lg;
 	wire [15:0] reg_sa_low;
 	
-	assign reset_comb = ~(RESET & w100);
+	// Isolate the software test-port decoder from the global reset tree.
+	// External reset remains immediate. A test pulse shifts by one MCLK.
+	reg test_reset = 1'b0;
+	always @(posedge MCLK)
+		test_reset <= RESET && !w100;
+	assign reset_comb = reset_ext | test_reset;
 	
 	reg [16:0] vram_address;
 	reg [15:0] vram_data;
@@ -2295,7 +2296,9 @@ module ym7101
 	wire dff16_next = ~mclk_and1_next & (mclk_clk2_next ? ~mclk_and1_r & (prescaler_dff7_l2 ? prescaler_dff16_l2 : prescaler_dff15_l2) : prescaler_dff16_l2);
 	wire dff17_next = ~mclk_and1_next & (~mclk_clk2_next ? ~mclk_and1_r & (~prescaler_dff7_l2 ? prescaler_dff17_l2 : prescaler_dff16_l2) : prescaler_dff17_l2);
 	wire cpu_clk1_next = prescaler_dff11_l2 & ~mclk_and1_next & (MCLK_e | (~mclk_and1_r & prescaler_dff10_l2));
-	wire cpu_clk0_next = (reset_ext ? 1'b0 : (w85 ? io_data[0] : reg_test1[0])) ? cpu_clk1_next : (dff16_next | dff17_next);
+	// Switch Z80 clock sources one MCLK after a test write. Keep the
+	// test-port address decoder out of the T80 clock enable path.
+	wire cpu_clk0_next = (~reset_ext & reg_test1[0]) ? cpu_clk1_next : (dff16_next | dff17_next);
 	reg cpu_clk1_r = 0, cpu_clk0_r = 0;
 	assign mclk_cpu_clk1 = cpu_clk1_r;
 	assign mclk_cpu_clk0 = cpu_clk0_r;
@@ -2314,11 +2317,26 @@ module ym7101
 	end
 	assign CLK1_next = clk1_a_r & ~(clk1_h_r & ~reset_comb);
 	assign CLK0_next = cpu_clk0_next;
-	ym7101_dff prescaler_dff3(.MCLK(MCLK), .clk(MCLK_e), .inp(prescaler_dff4_l2), .rst(mclk_and1), .outp(prescaler_dff3_l2));
-	ym7101_dff prescaler_dff4(.MCLK(MCLK), .clk(MCLK_e), .inp(~prescaler_dff3_l2), .rst(mclk_and1), .outp(prescaler_dff4_l2));
-	ym7101_dff prescaler_dff5(.MCLK(MCLK), .clk(MCLK_e), .inp(prescaler_dff7_l2), .rst(mclk_and1), .outp(prescaler_dff5_l2));
-	ym7101_dff prescaler_dff6(.MCLK(MCLK), .clk(MCLK_e), .inp(prescaler_dff5_l2), .rst(mclk_and1), .outp(prescaler_dff6_l2));
-	ym7101_dff prescaler_dff7(.MCLK(MCLK), .clk(MCLK_e), .inp(~(prescaler_dff5_l2 & prescaler_dff6_l2)), .rst(mclk_and1), .outp(prescaler_dff7_l2));
+	// MCLK_e toggles every MCLK. On the low phase the slave that
+	// opens next takes the new master value. On the high phase the
+	// master holds it. Preserve both current and incoming resets.
+	reg [1:0] div4 = 0;
+	reg [2:0] div5 = 0;
+	assign {prescaler_dff3_l2, prescaler_dff4_l2} = div4;
+	assign {prescaler_dff5_l2, prescaler_dff6_l2, prescaler_dff7_l2} = div5;
+	always @(posedge MCLK)
+	begin
+		if (mclk_and1_r | mclk_and1_next)
+		begin
+			div4 <= 0;
+			div5 <= 0;
+		end
+		else if (!MCLK_e)
+		begin
+			div4 <= {div4[0], ~div4[1]};
+			div5 <= {div5[0], div5[2], ~(div5[2] & div5[1])};
+		end
+	end
 	ym7101_dff prescaler_dff8(.MCLK(MCLK), .clk(MCLK_e), .inp(prescaler_dff11_l2), .rst(mclk_and1), .outp(prescaler_dff8_l2));
 	ym7101_dff prescaler_dff9(.MCLK(MCLK), .clk(MCLK_e), .inp(prescaler_dff8_l2), .rst(mclk_and1), .outp(prescaler_dff9_l2));
 	ym7101_dff prescaler_dff10(.MCLK(MCLK), .clk(MCLK_e), .inp(~(prescaler_dff8_l2 & prescaler_dff9_l2)), .rst(mclk_and1), .outp(prescaler_dff10_l2));
@@ -2398,7 +2416,9 @@ module ym7101
 	ym_dlatch_1 dclk_prescaler_l2(.MCLK(MCLK), .c1(clk1), .inp(dclk_prescaler_l1_o), .val(dclk_prescaler_l2_o));
 	ym_dlatch_1 dclk_prescaler_l3(.MCLK(MCLK), .c1(clk1), .inp(~dclk_prescaler_l1_o), .val(dclk_prescaler_l3_o));
 	ym7101_dff dclk_prescaler_dff1(.MCLK(MCLK), .clk(~clk1), .inp(1'h1), .rst(dclk_prescaler_l2_o & clk2), .outp(dclk_prescaler_dff1_l2));
-	ym7101_dff dclk_prescaler_dff2(.MCLK(MCLK), .clk(~clk1), .inp(1'h1), .rst(dclk_prescaler_l3_o & clk2), .outp(dclk_prescaler_dff2_l2));
+	wire phase2_master, phase2_slave;
+	ym7101_dff dclk_prescaler_dff2(.MCLK(MCLK), .clk(~clk1), .inp(1'h1), .rst(dclk_prescaler_l3_o & clk2),
+		.outp(dclk_prescaler_dff2_l2), .stored_l1(phase2_master), .stored_l2(phase2_slave));
 	
 	// IO, DMA/FIFO block
 	
@@ -2461,7 +2481,32 @@ module ym7101
 	assign io_address_22o = ~(l4 & w247 & (l6 | ~l7));
 	
 	ym7101_dff dff4(.MCLK(MCLK), .clk(hclk2), .inp(w3), .rst(w4), .outp(dff4_l2));
-	ym7101_dff dff3(.MCLK(MCLK), .clk(hclk2), .inp(dff4_l2), .rst(w4), .outp(dff3_l2));
+	wire dma_master, dma_slave;
+	ym7101_dff dff3(.MCLK(MCLK), .clk(hclk2), .inp(dff4_l2), .rst(w4),
+		.outp(dff3_l2), .stored_l1(dma_master), .stored_l2(dma_slave));
+
+	// Evaluate both levels of mclk_dclk in parallel. At 0, clk2 is low
+	// and clk1 follows dclk_l. At 1, clk1 is low and clk2 follows ~dclk_l.
+	wire [1:0] hclk2_by_dclk;
+	assign hclk2_by_dclk[0] = dclk_l ? ~phase2_slave : ~phase2_master;
+	assign hclk2_by_dclk[1] = ~phase2_master | (dclk_prescaler_l3_o & ~dclk_l);
+
+	// Keep the clock select after the DMA decode on the CAS and address paths.
+	wire [1:0] w15_by_dclk /* synthesis syn_keep=1 */;
+	wire [1:0] w191_by_dclk /* synthesis syn_keep=1 */;
+	wire [1:0] w181_by_dclk /* synthesis syn_keep=1 */;
+	wire port_write = w164 | w168;
+	genvar phase;
+	generate
+		for (phase = 0; phase < 2; phase = phase + 1) begin : dma_decode
+			wire active = ~w4 & (hclk2_by_dclk[phase] ? dma_master : dma_slave);
+			wire mode1 = active & (reg_dmd == 2'h1);
+			wire mode3 = active & (reg_dmd == 2'h3);
+			assign w15_by_dclk[phase] = (~l4 & l6) | (l8 & l4 & mode1);
+			assign w191_by_dclk[phase] = (l28 & ~mode3) | (l27 & mode3) | l50;
+			assign w181_by_dclk[phase] = l20 | w191_by_dclk[phase] | w261;
+		end
+	endgenerate
 	
 	assign w3 = t2 | t3;
 	
@@ -2500,7 +2545,7 @@ module ym7101
 	
 	assign w14 = ~l7 | (l6 & w13);
 	
-	assign w15 = (~l4 & l6) | (l8 & w13);
+	assign w15 = w15_by_dclk[mclk_dclk];
 	
 	assign w16 = (~l7 & w13) | (l8 & w13);
 	
@@ -2568,11 +2613,17 @@ module ym7101
 	// refresh and a CPU access start on one clock, and then the refresh wins
 	wire dff15_nr;
 	wire w34_13 = w2 & cpu_as & (reset_comb | dff21_l2 | ~dff15_nr);
-	ym7101_dff dff13(.MCLK(MCLK), .clk(w34_13), .inp(w44), .rst(w38), .outp(dff13_l2));
+	wire dff13_slave;
+	ym7101_dff dff13(.MCLK(MCLK), .clk(w34_13), .inp(w44), .rst(w38),
+		.outp(dff13_l2), .stored_l2(dff13_slave));
 	
 	ym7101_dff dff14(.MCLK(MCLK), .clk(cpu_clk1), .inp(w43), .rst(1'h0), .outp(dff14_l2));
 	
-	ym7101_dff dff15(.MCLK(MCLK), .clk(dff14_l2), .inp(w44), .rst(w31), .outp(dff15_l2), .outp_nr(dff15_nr));
+	// Keep w31 for both internal latches. For a high output, dff15_nr
+	// must be high and both reset_comb and dff21_l2 low. That forces
+	// w34_13 low, so only dff13's stored slave can clear this output.
+	ym7101_dff dff15(.MCLK(MCLK), .clk(dff14_l2), .inp(w44), .rst(w31), .outp(), .outp_nr(dff15_nr));
+	assign dff15_l2 = dff15_nr & ~reset_comb & ~dff21_l2 & (w38 | ~dff13_slave);
 	
 	assign w39 = ~dff15_l2;
 	
@@ -2925,7 +2976,7 @@ module ym7101
 	
 	ym_dlatch_1 dl20(.MCLK(MCLK), .c1(clk1), .inp(w18), .val(l20));
 	
-	assign w181 = l20 | w164 | w168 | w191 | w261;
+	assign w181 = port_write | w181_by_dclk[mclk_dclk];
 	
 	assign w182 = w168 & io_data[7];
 	
@@ -2956,9 +3007,9 @@ module ym7101
 	
 	assign w189 = l28 | w188;
 	
-	assign w190 = l28 & ~w245;
+	// w187 still drives the DMA counter and byte strobes.
 	
-	assign w191 = w190 | w187 | l50;
+	assign w191 = w191_by_dclk[mclk_dclk];
 	
 	assign w192 = reg_code[1:0] != 2'h2;
 	
@@ -3002,41 +3053,60 @@ module ym7101
 	
 	ym_dlatch_2 dl34(.MCLK(MCLK), .c2(clk1), .inp(l32 | l33), .nval(l34));
 	
-	assign w205 = l31 & hclk1;
 	
-	assign w206 = w205 & reg_data_l2[12:11] == 2'h0;
-	assign w207 = w205 & reg_data_l2[12:11] == 2'h1;
-	assign w208 = w205 & reg_data_l2[12:11] == 2'h2 & reg_m5;
-	assign w209 = w205 & reg_data_l2[12:11] == 2'h1 & reg_m5;
+	// Only the four DMA counter bytes sample this decode, on hclk1.
+	// At that edge dff3 exposes the slave. During startup overlap both
+	// halves still agree. Keep the live reset and the normal VDP path.
+	wire dma_copy_h1 = ~w4 & dma_slave & (reg_dmd == 2'h3);
+	wire w191_h1 = (dma_copy_h1 ? l27 : l28) | l50;
+	wire w181_h1 = port_write | l20 | w191_h1 | w261;
+	wire w250_h1 = (l27 & dma_copy_h1) | l50 | l41;
+	wire [13:0] dma_data_h1 = reset_comb ? 14'b0 :
+		(w181_h1 ? reg_data_stored[13:0] : reg_data_master);
+	// Decode both halves of the write command before selecting one.
+	wire [23:0] wr_master /* synthesis syn_keep=1 */;
+	wire [23:0] wr_stored /* synthesis syn_keep=1 */;
+	wire [23:0] wr_sel;
+	genvar addr;
+	generate
+		for (addr = 0; addr < 24; addr = addr + 1) begin : register_decode
+			localparam is_dma = (addr >= 19 && addr <= 22);
+			localparam needs_m5 = (addr >= 11);
+			wire enabled = l31 & (is_dma | hclk1) & (~needs_m5 | reg_m5);
+			assign wr_master[addr] = enabled & (reg_data_master[12:8] == addr);
+			assign wr_stored[addr] = enabled & (reg_data_stored[12:8] == addr);
+			assign wr_sel[addr] = reset_comb | ((is_dma ? w181_h1 : w181) ? wr_stored[addr] : wr_master[addr]);
+		end
+	endgenerate
 	
-	assign w210 = (w209 & reg_data_l2[10:8] == 3'h7) | reset_comb; // 8f
-	assign w211 = (w208 & reg_data_l2[10:8] == 3'h3) | reset_comb; // 93
-	assign w212 = (w208 & reg_data_l2[10:8] == 3'h4) | reset_comb; // 94
-	assign w213 = (w209 & reg_data_l2[10:8] == 3'h3) | reset_comb; // 8b
-	assign w214 = (w208 & reg_data_l2[10:8] == 3'h6) | reset_comb; // 96
-	assign w215 = (w209 & reg_data_l2[10:8] == 3'h4) | reset_comb; // 8c
-	assign w216 = (w206 & reg_data_l2[10:8] == 3'h0) | reset_comb; // 80
-	assign w217 = (w206 & reg_data_l2[10:8] == 3'h1) | reset_comb; // 81
-	assign w218 = (w206 & reg_data_l2[10:8] == 3'h2) | reset_comb; // 82
-	assign w219 = (w206 & reg_data_l2[10:8] == 3'h3) | reset_comb; // 83
-	assign w220 = (w206 & reg_data_l2[10:8] == 3'h4) | reset_comb; // 84
-	assign w221 = (w206 & reg_data_l2[10:8] == 3'h7) | reset_comb; // 87
-	assign w222 = (w208 & reg_data_l2[10:8] == 3'h2) | reset_comb; // 92
-	assign w223 = (w208 & reg_data_l2[10:8] == 3'h1) | reset_comb; // 91
-	assign w224 = (w208 & reg_data_l2[10:8] == 3'h0) | reset_comb; // 90
-	assign w225 = (w206 & reg_data_l2[10:8] == 3'h6) | reset_comb; // 86
-	assign w226 = (w206 & reg_data_l2[10:8] == 3'h5) | reset_comb; // 85
-	assign w227 = (w208 & reg_data_l2[10:8] == 3'h7) | reset_comb; // 97
-	assign w228 = (w208 & reg_data_l2[10:8] == 3'h5) | reset_comb; // 95
-	assign w229 = (w207 & reg_data_l2[10:8] == 3'h2) | reset_comb; // 8a
-	assign w230 = (w207 & reg_data_l2[10:8] == 3'h1) | reset_comb; // 89
-	assign w231 = (w207 & reg_data_l2[10:8] == 3'h0) | reset_comb; // 88
-	assign w232 = (w209 & reg_data_l2[10:8] == 3'h6) | reset_comb; // 8e
-	assign w233 = (w209 & reg_data_l2[10:8] == 3'h5) | reset_comb; // 8d
+	assign w210 = wr_sel[15]; // 8f
+	assign w211 = wr_sel[19]; // 93
+	assign w212 = wr_sel[20]; // 94
+	assign w213 = wr_sel[11]; // 8b
+	assign w214 = wr_sel[22]; // 96
+	assign w215 = wr_sel[12]; // 8c
+	assign w216 = wr_sel[0]; // 80
+	assign w217 = wr_sel[1]; // 81
+	assign w218 = wr_sel[2]; // 82
+	assign w219 = wr_sel[3]; // 83
+	assign w220 = wr_sel[4]; // 84
+	assign w221 = wr_sel[7]; // 87
+	assign w222 = wr_sel[18]; // 92
+	assign w223 = wr_sel[17]; // 91
+	assign w224 = wr_sel[16]; // 90
+	assign w225 = wr_sel[6]; // 86
+	assign w226 = wr_sel[5]; // 85
+	assign w227 = wr_sel[23]; // 97
+	assign w228 = wr_sel[21]; // 95
+	assign w229 = wr_sel[10]; // 8a
+	assign w230 = wr_sel[9]; // 89
+	assign w231 = wr_sel[8]; // 88
+	assign w232 = wr_sel[14]; // 8e
+	assign w233 = wr_sel[13]; // 8d
 	
-	assign w234 = w250 & reg_test0[1];
+	assign w234 = w250_h1 & reg_test0[1];
 	
-	assign w235 = w250 & ~reg_test0[1];
+	assign w235 = w250_h1 & ~reg_test0[1];
 	
 	ym_slatch #(.DATA_WIDTH(17)) sl35(.MCLK(MCLK), .en(w299), .inp(vram_address), .val(l35));
 	ym_slatch #(.DATA_WIDTH(17)) sl36(.MCLK(MCLK), .en(w294), .inp(reg_data_l2), .val(l36));
@@ -3377,14 +3447,17 @@ module ym7101
 	ym_slatch #(.DATA_WIDTH(6)) sl_addr_2(.MCLK(MCLK), .en(w164), .inp(w350[5:0]), .val(reg_addr[13:8]));
 	ym_slatch_r #(.DATA_WIDTH(3)) sl_addr_3(.MCLK(MCLK), .en(w168), .rst(w204), .inp(io_data[2:0]), .val(reg_addr[16:14]));
 	
-	wire [16:0] reg_data_sum = reg_data_l2 + { 9'h0, reg_inc } + { 16'h0, ~reg_m5 };
+	// The master captures only with w181 high, when the slave is held.
+	// Reset overrides capture separately for bits 13:0 and 16:14.
+	wire [16:0] reg_data_sum = reg_data_stored + { 9'h0, reg_inc } + { 16'h0, ~reg_m5 };
 	wire [16:0] reg_data_mux = w185 ? reg_addr : reg_data_sum;
 	
 	ym7101_dff #(.DATA_WIDTH(14)) reg_data_1(.MCLK(MCLK), .clk(~w181), .inp(reg_data_mux[13:0]),
-		.rst(reset_comb), .outp(reg_data_l2[13:0]));
+		.rst(reset_comb), .outp(reg_data_l2[13:0]),
+		.stored_l1(reg_data_master), .stored_l2(reg_data_stored[13:0]));
 	
 	ym7101_dff #(.DATA_WIDTH(3)) reg_data_2(.MCLK(MCLK), .clk(~w181), .inp(reg_data_mux[16:14]),
-		.rst(w204), .outp(reg_data_l2[16:14]));
+		.rst(w204), .outp(reg_data_l2[16:14]), .stored_l2(reg_data_stored[16:14]));
 	
 	ym_slatch sl_80_b0(.MCLK(MCLK), .en(w216), .inp(reg_data_l2[0]), .val(reg_80_b0));
 	ym_slatch sl_m3(.MCLK(MCLK), .en(w216), .inp(reg_data_l2[1]), .val(reg_m3));
@@ -3430,17 +3503,17 @@ module ym7101
 	
 	ym_slatch #(.DATA_WIDTH(2)) sl_dmd(.MCLK(MCLK), .en(w227), .inp(reg_data_l2[7:6]), .val(reg_dmd));
 	
-	ym_cnt_bit_load #(.DATA_WIDTH(8)) cnt_lg_1(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
-		.c_in(w235), .reset(1'h0), .load(w211), .load_val(~reg_data_l2[7:0]), .c_out(reg_lg_of), .val(reg_lg[7:0]));
+	ym7101_dma_byte cnt_lg_1(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
+		.c_in(w235), .load(w211), .load_val(~dma_data_h1[7:0]), .c_out(reg_lg_of), .val(reg_lg[7:0]));
 		
-	ym_cnt_bit_load #(.DATA_WIDTH(8)) cnt_lg_2(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
-		.c_in(w251), .reset(1'h0), .load(w212), .load_val(~reg_data_l2[7:0]), .val(reg_lg[15:8]));
+	ym7101_dma_byte cnt_lg_2(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
+		.c_in(w251), .load(w212), .load_val(~dma_data_h1[7:0]), .val(reg_lg[15:8]));
 	
-	ym_cnt_bit_load #(.DATA_WIDTH(8)) cnt_sa_low_1(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
-		.c_in(w235), .reset(1'h0), .load(w228), .load_val(reg_data_l2[7:0]), .c_out(reg_sa_of), .val(reg_sa_low[7:0]));
+	ym7101_dma_byte cnt_sa_low_1(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
+		.c_in(w235), .load(w228), .load_val(dma_data_h1[7:0]), .c_out(reg_sa_of), .val(reg_sa_low[7:0]));
 		
-	ym_cnt_bit_load #(.DATA_WIDTH(8)) cnt_sa_low_2(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
-		.c_in(w255), .reset(1'h0), .load(w214), .load_val(reg_data_l2[7:0]), .val(reg_sa_low[15:8]));
+	ym7101_dma_byte cnt_sa_low_2(.MCLK(MCLK), .c1(hclk1), .c2(hclk2),
+		.c_in(w255), .load(w214), .load_val(dma_data_h1[7:0]), .val(reg_sa_low[15:8]));
 	
 	assign IPL1_pull = ~io_ipl1;
 	assign IPL2_pull = ~io_ipl2;
@@ -7267,6 +7340,30 @@ module ym7101
 
 endmodule
 
+// DMA counters load before incrementing, including when both occur
+// together. Keep the byte load select out of the carry chain.
+module ym7101_dma_byte
+	(
+	input MCLK,
+	input c1,
+	input c2,
+	input c_in,
+	input load,
+	input [7:0] load_val,
+	output [7:0] val,
+	output c_out
+	);
+
+	wire [7:0] count_plus = val + 8'd1;
+	wire [7:0] load_plus = load_val + 8'd1;
+	wire [7:0] count_next = c_in ? count_plus : val;
+	wire [7:0] load_next = c_in ? load_plus : load_val;
+	assign c_out = c_in & (load ? (&load_val) : (&val));
+
+	ym_sr_bit_array #(.DATA_WIDTH(8)) mem(.MCLK(MCLK), .c1(c1), .c2(c2),
+		.data_in(load ? load_next : count_next), .data_out(val));
+endmodule
+
 module ym7101_rs_trig
 	(
 	input MCLK,
@@ -7313,7 +7410,9 @@ module ym7101_dff #(parameter DATA_WIDTH = 1)
 	input clk,
 	input [DATA_WIDTH-1:0] inp,
 	input rst,
-	output [DATA_WIDTH-1:0] outp
+	output [DATA_WIDTH-1:0] outp,
+	output [DATA_WIDTH-1:0] stored_l1,
+	output [DATA_WIDTH-1:0] stored_l2
 	);
 	
 	reg [DATA_WIDTH-1:0] l1 = {DATA_WIDTH{1'h0}}, l2 = {DATA_WIDTH{1'h0}};
@@ -7322,7 +7421,8 @@ module ym7101_dff #(parameter DATA_WIDTH = 1)
 	
 	assign outp = l2_assign;
 	assign outp_nr = clk ? l1 : l2;
-	//assign outp = l2;
+	assign stored_l1 = l1;
+	assign stored_l2 = l2;
 	
 	always @(posedge MCLK)
 	begin
