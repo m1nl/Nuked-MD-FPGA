@@ -581,10 +581,12 @@ module md_board
     // arbiter's delayed M1 refresh mask can close before that sample.
     // RD and MREQ distinguish actual reads from refresh on this CPU.
     wire local_rd = ZBAK && !z80_ZRD_o && !z80_MREQ_o && z80_ZA_o[15:14]==2'b00;
+    wire t80_m1_n;
+    assign M1 = t80_m1_n | ~ZBAK;
     T80pa z80 (
         .CLK(MCLK2), .CEN_p(~ZCLK & znext), .CEN_n(ZCLK & ~znext),
         .RESET_n(ZRES & ~ext_reset), .WAIT_n(WAIT), .INT_n(INT), .NMI_n(NMI),
-        .BUSRQ_n(ZBR), .BUSAK_n(ZBAK), .M1_n(M1),
+        .BUSRQ_n(ZBR), .BUSAK_n(ZBAK), .M1_n(t80_m1_n),
         .A(z80_ZA_o), .DI(local_rd ? ram_z80_o : ZD), .DO(z80_ZD_o),
         .MREQ_n(z80_MREQ_o), .IORQ_n(z80_IORQ_o), .RD_n(z80_ZRD_o),
         .WR_n(z80_ZWR_o), .OUT0(1'b0), .R800_mode(1'b0),
