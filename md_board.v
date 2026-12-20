@@ -29,6 +29,8 @@ module md_board
 	(
 	// input MCLK,
 	input MCLK2,
+    output wire ram_68k_rden,
+    input wire memory_wait,
 	input ext_reset,
 	input reset_button,
 	input ext_vres,
@@ -300,7 +302,7 @@ module md_board
 	wire [7:0] ym_ZD_o;
 	wire [7:0] ym_ZD_d;
 	
-	reg MCLK_e;
+	reg MCLK_e = 1'b0;
 	
 	always @(posedge MCLK2)
 	begin
@@ -530,45 +532,28 @@ module md_board
 	assign ext_ZCLK_next = ~ZCLK_d & ZCLK_next_o;
 `endif
 	
-	m68kcpu m68k
-		(
-		.MCLK(MCLK2),
-`ifndef EXT_CLOCKS
-		.CLK(VCLK),
-		.CLK_n(~VCLK_d & VCLK_next_o),
-`else
-		.CLK(ext_VCLK_i),
-		.CLK_n(ext_VCLK_i_next),
-`endif
-		.BR(BR),
-		.BGACK(BGACK),
-		.DTACK(DTACK),
-		.IPL(IPL),
-		.BERR(BERR),
-		.RESET_i(RESET),
-		.RESET_pull(m68k_RESET_pull),
-		.HALT_i(HALT),
-		.HALT_pull(m68k_HALT_pull),
-`ifndef M68K_CHEAT
-		.DATA_i(VD),
-`else
-		.DATA_i(m68k_di),
-`endif
-		.DATA_o(m68k_VD_o),
-		.DATA_z(m68k_VD_d2),
-		.BG(BG),
-		.FC(FC),
-		.FC_z(FC_z),
-		.RW(m68k_RW_o),
-		.RW_z(m68k_RW_d),
-		.ADDRESS(m68k_VA_o),
-		.ADDRESS_z(m68k_VA_d2),
-		.AS(m68k_AS_o),
-		.LDS(m68k_LDS_o),
-		.UDS(m68k_UDS_o),
-		.strobe_z(m68k_S_d),
-		.VPA(VPA)
-		);
+    wire a_oe, d_oe, reset_n, halted_n;
+    wire vnext = ~VCLK_d & VCLK_next_o;
+    // Do not feed the processor's RESET instruction back to extReset.
+    wire cold = ext_reset | ext_vres | ym_RESET_pull;
+    fx68k m68k (
+        .clk(MCLK2), .enPhi1(~VCLK & vnext), .enPhi2(VCLK & ~vnext),
+        .extReset(cold), .pwrUp(cold), .HALTn(~ym_HALT_pull),
+        .iEdb(VD), .oEdb(m68k_VD_o), .eab(m68k_VA_o),
+        .md_addr_oe(a_oe), .md_data_oe(d_oe),
+        .DTACKn(DTACK | memory_wait), .BRn(BR), .BGACKn(BGACK), .BGn(BG),
+        .IPL0n(IPL[0]), .IPL1n(IPL[1]), .IPL2n(IPL[2]),
+        .FC0(FC[0]), .FC1(FC[1]), .FC2(FC[2]),
+        .eRWn(m68k_RW_o), .ASn(m68k_AS_o), .LDSn(m68k_LDS_o), .UDSn(m68k_UDS_o),
+        .VPAn(VPA), .BERRn(BERR), .oRESETn(reset_n), .oHALTEDn(halted_n)
+    );
+    assign m68k_RESET_pull = ~reset_n;
+    assign m68k_HALT_pull = ~halted_n;
+    assign m68k_VD_d2 = ~d_oe | ~BGACK;
+    assign m68k_VA_d2 = ~a_oe | ~BGACK;
+    assign m68k_RW_d = ~BGACK | cold;
+    assign m68k_S_d = ~BGACK | cold;
+    assign FC_z = ~BGACK | cold;
 
 `ifdef M68K_CHEAT
 	assign m68k_addr = m68k_VA_o;
@@ -591,42 +576,28 @@ module md_board
 	wire z80_ZWR_d;
 	wire INT;
 	
-	z80cpu z80
-		(
-		.MCLK(MCLK2),
-`ifndef EXT_CLOCKS
-		.CLK(ZCLK),
-`else
-		.CLK(ext_ZCLK_i),
-`endif
-		.ADDRESS(z80_ZA_o),
-		.ADDRESS_z(z80_ZA_d2),
-`ifndef Z80_CHEAT
-		.DATA_i(ZD),
-`else
-		.DATA_i(z80_di),
-`endif
-		.DATA_o(z80_ZD_o),
-		.DATA_z(z80_ZD_d2),
-		.M1(M1),
-		.MREQ(z80_MREQ_o),
-		.MREQ_z(z80_MREQ_d),
-		.IORQ(z80_IORQ_o),
-		.IORQ_z(z80_IORQ_d),
-		.RD(z80_ZRD_o),
-		.RD_z(z80_ZRD_d),
-		.WR(z80_ZWR_o),
-		.WR_z(z80_ZWR_d),
-		.RFSH(),
-		.HALT(),
-		.WAIT(WAIT),
-		.INT(INT),
-		.NMI(NMI),
-		.BUSRQ(ZBR),
-		.BUSAK(ZBAK),
-		.RESET(ZRES)
-		);
-	
+    wire znext = ~ZCLK_d & ZCLK_next_o;
+    // T80pa samples DInst at T3. After a BUSRQ/reset handoff, the
+    // arbiter's delayed M1 refresh mask can close before that sample.
+    // RD and MREQ distinguish actual reads from refresh on this CPU.
+    wire local_rd = ZBAK && !z80_ZRD_o && !z80_MREQ_o && z80_ZA_o[15:14]==2'b00;
+    T80pa z80 (
+        .CLK(MCLK2), .CEN_p(~ZCLK & znext), .CEN_n(ZCLK & ~znext),
+        .RESET_n(ZRES & ~ext_reset), .WAIT_n(WAIT), .INT_n(INT), .NMI_n(NMI),
+        .BUSRQ_n(ZBR), .BUSAK_n(ZBAK), .M1_n(M1),
+        .A(z80_ZA_o), .DI(local_rd ? ram_z80_o : ZD), .DO(z80_ZD_o),
+        .MREQ_n(z80_MREQ_o), .IORQ_n(z80_IORQ_o), .RD_n(z80_ZRD_o),
+        .WR_n(z80_ZWR_o), .OUT0(1'b0), .R800_mode(1'b0),
+        .DIRSet(1'b0), .DIR(212'b0)
+    );
+    wire z_release = ~ZBAK | ~ZRES | ext_reset;
+    assign z80_ZA_d2 = z_release;
+    assign z80_ZD_d2 = z_release | z80_ZWR_o;
+    assign z80_MREQ_d = z_release;
+    assign z80_IORQ_d = z_release;
+    assign z80_ZRD_d = z_release;
+    assign z80_ZWR_d = z_release;
+
 `ifdef Z80_CHEAT
 	assign z80_addr = z80_ZA_o;
 	assign z80_bus_do = ZD;
@@ -678,7 +649,8 @@ module md_board
 		);
 `endif
 	
-	assign ram_68k_address = { VA[14], IA14, VA[12:0] };
+	assign ram_68k_rden = ~RAS0 & (~NOE | ~EOE);
+    assign ram_68k_address = { VA[14], IA14, VA[12:0] };
 	assign ram_68k_byteena = { ~UWR, ~LWR };
 	assign ram_68k_data = VD;
 	assign ram_68k_wren = (~UWR | ~LWR) & ~RAS0;
