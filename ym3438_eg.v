@@ -647,7 +647,11 @@ module ym3438_eg
 		| eg_mute
 		| set_release_koff;
 	
+`ifndef MD_FM_REFERENCE
+	md_fm_delay #(.DATA_WIDTH(10), .SR_LENGTH(21)) eg_level_sr1
+`else
 	ym_sr_bit_array #(.DATA_WIDTH(10), .SR_LENGTH(21)) eg_level_sr1
+`endif
 		(
 		.MCLK(MCLK),
 		.c1(c1),

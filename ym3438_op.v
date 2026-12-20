@@ -340,7 +340,11 @@ module ym3438_op
 	wire [13:0] op_op1_1_sr_i;
 	wire [13:0] op_op1_1_sr_o;
 	
+`ifndef MD_FM_REFERENCE
+	md_fm_delay #(.DATA_WIDTH(14), .SR_LENGTH(6)) op_op1_1_sr
+`else
 	ym_sr_bit_array #(.DATA_WIDTH(14), .SR_LENGTH(6)) op_op1_1_sr
+`endif
 		(
 		.MCLK(MCLK),
 		.c1(c1),
@@ -354,7 +358,11 @@ module ym3438_op
 	wire [13:0] op_op1_2_sr_i;
 	wire [13:0] op_op1_2_sr_o;
 	
+`ifndef MD_FM_REFERENCE
+	md_fm_delay #(.DATA_WIDTH(14), .SR_LENGTH(6)) op_op1_2_sr
+`else
 	ym_sr_bit_array #(.DATA_WIDTH(14), .SR_LENGTH(6)) op_op1_2_sr
+`endif
 		(
 		.MCLK(MCLK),
 		.c1(c1),
@@ -368,7 +376,11 @@ module ym3438_op
 	wire [13:0] op_op2_sr_i;
 	wire [13:0] op_op2_sr_o;
 	
+`ifndef MD_FM_REFERENCE
+	md_fm_delay #(.DATA_WIDTH(14), .SR_LENGTH(6)) op_op2_sr
+`else
 	ym_sr_bit_array #(.DATA_WIDTH(14), .SR_LENGTH(6)) op_op2_sr
+`endif
 		(
 		.MCLK(MCLK),
 		.c1(c1),
@@ -426,7 +438,11 @@ module ym3438_op
 		| ({10{fb_sel[6]}} & op_sum_sr_o[12:3])
 		| ({10{fb_sel[7]}} & op_sum_sr_o[11:2]);
 	
+`ifndef MD_FM_REFERENCE
+	md_fm_delay #(.DATA_WIDTH(10), .SR_LENGTH(6)) op_fm_sr
+`else
 	ym_sr_bit_array #(.DATA_WIDTH(10), .SR_LENGTH(6)) op_fm_sr
+`endif
 		(
 		.MCLK(MCLK),
 		.c1(c1),

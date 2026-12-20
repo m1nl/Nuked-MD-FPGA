@@ -171,6 +171,18 @@ module ym3438_reg_ctrl
 		.data_out(multi)
 		);
 	
+`ifndef MD_FM_REFERENCE
+	wire [4:0] ar, dr, sr;
+	wire [3:0] rr, ssgeg;
+	wire am;
+	assign sl[4] = sl[3:0] == 4'hf;
+	md_fm_params op_params (
+		.clk(MCLK), .c1(c1), .c2(c2), .rst(nIC),
+		.bank(fm_address_out[3]), .obank(reg_cnt[4]), .data(fm_data_out),
+		.strobes({op_write90, op_write80, op_write70, op_write60, op_write50, op_write40, op_write30}),
+		.value({ssgeg, sl[3:0], rr, sr, am, dr, ks, ar, tl, dt, reg_multi_o})
+	);
+`else
 	ym3438_op_register #(.DATA_WIDTH(4)) reg_multi
 		(
 		.MCLK(MCLK),
@@ -328,6 +340,7 @@ module ym3438_reg_ctrl
 		.data_o(ssgeg)
 		);
 		
+`endif
 	assign ssg_enable = ssgeg[3];
 	assign ssg_inv = ssgeg[2] & ssg_enable;
 	assign ssg_repeat = ~ssgeg[0];

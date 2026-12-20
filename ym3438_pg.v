@@ -360,7 +360,11 @@ module ym3438_pg
 	
 	wire [19:0] pg_values_o;
 	
+`ifndef MD_FM_REFERENCE
+	md_fm_delay #(.DATA_WIDTH(20), .SR_LENGTH(20)) pg_values
+`else
 	ym_sr_bit_array #(.DATA_WIDTH(20), .SR_LENGTH(20)) pg_values
+`endif
 		(
 		.MCLK(MCLK),
 		.c1(c1),
